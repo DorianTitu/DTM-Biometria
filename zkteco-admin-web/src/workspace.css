@@ -76,3 +76,12 @@
 .app-shell .editor{border-radius:8px}
 @media(max-width:768px){.app-shell .row-actions{white-space:nowrap}.app-shell .row-actions button{display:inline-block;font-size:12px;padding:6px}}
 .monitor-date,.monitor-filters{display:flex;gap:16px;align-items:end;flex-wrap:wrap}.monitor-date{justify-content:space-between;margin:0 0 16px;color:#526a67;font-size:13px}.monitor-date label,.monitor-filters label{display:flex;flex-direction:column;gap:6px;color:#405a56;font-size:12px;font-weight:600}.monitor-date input,.monitor-filters input,.monitor-filters select{min-height:40px;padding:8px;border:1px solid #b9c9c5;background:#fff;color:#203631;font:inherit;border-radius:5px}.monitor-summary{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border:1px solid #ccd8d5;background:#fff;border-radius:6px;margin-bottom:20px}.monitor-summary>button,.monitor-summary>div{border:0;border-right:1px solid #e0e8e5;background:transparent;text-align:left;padding:16px;font:inherit;color:#183732}.monitor-summary>button{cursor:pointer}.monitor-summary>button:hover{background:#f0f7f4}.monitor-summary b,.monitor-summary span{display:block}.monitor-summary b{font-size:22px}.monitor-summary span{font-size:12px;margin-top:5px}.monitor-tabs{display:flex;border-bottom:1px solid #dce5e1;padding:0 16px}.monitor-tabs button{border:0;border-bottom:3px solid transparent;background:none;padding:14px;color:#48615d;font:inherit;cursor:pointer}.monitor-tabs button.selected{border-bottom-color:#176c5b;color:#145649;font-weight:600}.monitor-filters{padding:16px}.monitor-note{padding:0 16px;color:#4c6560;font-size:13px;line-height:1.45}.table-wrap small{color:#536b66}.table-wrap td{overflow-wrap:anywhere}@media(max-width:1000px){.monitor-summary{grid-template-columns:repeat(3,1fr)}}@media(max-width:600px){.monitor-summary{grid-template-columns:repeat(2,1fr)}.monitor-filters label{flex:1 1 45%}.monitor-filters input,.monitor-filters select{width:100%;min-width:0}}
+
+/* El menú permanece anclado a la ventana durante todo el desplazamiento. */
+@media(min-width:769px){
+  .app-shell .sidebar{position:fixed;inset:0 auto 0 0;height:100vh;height:100dvh;z-index:10}
+  .app-shell .content{margin-left:272px}
+}
+@media(min-width:769px) and (max-width:900px){
+  .app-shell .content{margin-left:220px}
+}
