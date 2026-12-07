@@ -366,3 +366,12 @@
   box-shadow:inset 3px 0 0 #bd7921;
 }
 .inspector-shell .metric-card-late.metric-filter.selected .summary-mark.late{background:#ffe9c7;color:#945813}
+
+/* Consulta histórica: controles compactos y lectura de datos. */
+.late-report-filters{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.late-report-filters label{display:flex;flex-direction:column;gap:6px;color:#405a60;font-size:13px;font-weight:600}
+.late-report-filters input,.late-report-filters select{min-height:42px;min-width:150px;padding:8px 10px;border:1px solid #b9c9c5;border-radius:5px;background:#fff;color:#20363c;font:inherit}
+.late-report-filters input:focus-visible,.late-report-filters select:focus-visible,.inspector-shell button:focus-visible{outline:3px solid #178469;outline-offset:2px}
+.late-report-note{color:#536a70;font-size:13px;line-height:1.5;max-width:76ch;margin:0 0 20px}
+@media(max-width:700px){.late-report-filters label{flex:1 1 45%}.late-report-filters input,.late-report-filters select{width:100%;min-width:0}.late-report-filters button{width:100%}}
+@media(prefers-reduced-motion:reduce){.inspector-shell *{transition:none!important;animation:none!important}}

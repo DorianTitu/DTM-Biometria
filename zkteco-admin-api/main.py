@@ -275,6 +275,47 @@ def update_schedule(course_id:int,data:ScheduleIn,user=Depends(current_admin)):
               VALUES(%s,%s,%s,'07:30',%s,%s,%s,%s) ON CONFLICT(course_id,weekday) DO UPDATE SET expected_entry=EXCLUDED.expected_entry,entry_start=EXCLUDED.entry_start,entry_end=EXCLUDED.entry_end,exit_start=EXCLUDED.exit_start,exit_end=EXCLUDED.exit_end,active=true""",(course_id,weekday,data.expected_entry,data.entry_start,data.entry_end,data.exit_start,data.exit_end))
         c.commit()
     return data.model_dump()
+@app.get('/api/admin/monitoring')
+def admin_monitoring(date:str, view:str='events', page:int=1, course_id:int|None=None, parallel_id:int|None=None, search:str='', status:str='', user=Depends(current_admin)):
+    from datetime import date as date_type
+    try: day=date_type.fromisoformat(date)
+    except ValueError as e: raise HTTPException(400,'Fecha inválida') from e
+    if view not in ('events','notifications'): raise HTTPException(400,'Vista inválida')
+    page=max(1,page); per_page=20; search=search.strip()[:100]
+    with connect() as c:
+        summary=c.execute("""SELECT
+          (SELECT COUNT(*) FROM attendance_events WHERE (occurred_at AT TIME ZONE 'America/Guayaquil')::date=%s) AS events,
+          (SELECT COUNT(*) FROM attendance_events WHERE (occurred_at AT TIME ZONE 'America/Guayaquil')::date=%s AND student_id IS NULL) AS unmatched,
+          (SELECT COUNT(*) FROM daily_attendance WHERE attendance_date=%s AND first_entry_at IS NOT NULL) AS entries,
+          (SELECT COUNT(*) FROM attendance_notifications WHERE attendance_date=%s AND status='SENT' AND last_error IS NULL) AS sent,
+          (SELECT COUNT(*) FROM attendance_notifications WHERE attendance_date=%s AND status IN ('PENDING','PROCESSING')) AS pending,
+          (SELECT COUNT(*) FROM attendance_notifications WHERE attendance_date=%s AND (status='FAILED' OR last_error IS NOT NULL)) AS errors""",[day]*6).fetchone()
+        if view=='events':
+            base="""FROM attendance_events e LEFT JOIN students s ON s.id=e.student_id LEFT JOIN courses c ON c.id=s.course_id LEFT JOIN course_parallels p ON p.id=s.parallel_id WHERE (e.occurred_at AT TIME ZONE 'America/Guayaquil')::date=%s"""
+            cols="e.id,e.biometric_id,e.event_type,e.occurred_at,e.received_at,e.device_id,s.first_names,s.last_names,c.name AS course,p.code AS parallel"
+            order='e.occurred_at DESC,e.id DESC'
+        else:
+            base="""FROM attendance_notifications n JOIN students s ON s.id=n.student_id LEFT JOIN courses c ON c.id=s.course_id LEFT JOIN course_parallels p ON p.id=s.parallel_id WHERE n.attendance_date=%s"""
+            cols="n.id,s.biometric_id,n.event_type,n.status,n.attempts,n.sent_at,n.last_error,n.created_at,s.first_names,s.last_names,s.representative_email,c.name AS course,p.code AS parallel"
+            order='n.created_at DESC,n.id DESC'
+        params=[day]
+        if course_id: base+=' AND s.course_id=%s'; params.append(course_id)
+        if parallel_id: base+=' AND s.parallel_id=%s'; params.append(parallel_id)
+        if search:
+            col='e.biometric_id' if view=='events' else 's.biometric_id'
+            base+=f" AND ({col} ILIKE %s OR COALESCE(s.first_names,'') ILIKE %s OR COALESCE(s.last_names,'') ILIKE %s)"; params.extend([f'%{search}%']*3)
+        if status:
+            if view=='events':
+                if status!='unmatched': raise HTTPException(400,'Filtro inválido')
+                base+=' AND e.student_id IS NULL'
+            else:
+                conditions={'sent':"n.status='SENT' AND n.last_error IS NULL",'pending':"n.status IN ('PENDING','PROCESSING')",'error':"(n.status='FAILED' OR n.last_error IS NOT NULL)"}
+                if status not in conditions: raise HTTPException(400,'Filtro inválido')
+                base+=' AND '+conditions[status]
+        total=c.execute('SELECT COUNT(*) AS total '+base,params).fetchone()['total']; pages=max(1,(total+per_page-1)//per_page); page=min(page,pages)
+        rows=c.execute('SELECT '+cols+' '+base+' ORDER BY '+order+' LIMIT %s OFFSET %s',params+[per_page,(page-1)*per_page]).fetchall()
+    return {'summary':dict(summary),'items':[dict(r) for r in rows],'total':total,'page':page,'pages':pages,'view':view}
+
 @app.get('/api/inspector/courses')
 def inspector_courses(user=Depends(current_user)):
     if user.get('role')!='INSPECTOR': raise HTTPException(403,'Se requiere rol inspector')
@@ -337,6 +378,35 @@ def inspector_attendance_today(date:str|None=None,course_id:int|None=None,parall
           WHERE u.username=%s{course_clause}{status_clause} ORDER BY s.course_id,s.last_names,s.first_names LIMIT %s OFFSET %s""",attendance_params+[page_size,(page-1)*page_size]).fetchall()
     pages=max(1,(total+page_size-1)//page_size)
     return {'items':[dict(r) for r in rows],'total':total,'page':min(page,pages),'page_size':page_size,'pages':pages,'date':target.isoformat(),'entry_end':str(entry_end['entry_end'])[:5] if entry_end else '07:30','status':status,'metrics':dict(metric)}
+@app.get('/api/inspector/attendance/late-report')
+def inspector_late_report(from_date:str, to_date:str, course_id:int|None=None, parallel_id:int|None=None, page:int=1, user=Depends(current_user)):
+    if user.get('role')!='INSPECTOR': raise HTTPException(403,'Se requiere rol inspector')
+    from datetime import date
+    try: start=date.fromisoformat(from_date); end=date.fromisoformat(to_date)
+    except ValueError as e: raise HTTPException(400,'Fecha inválida') from e
+    if start>end: raise HTTPException(400,'La fecha inicial debe ser anterior o igual a la final')
+    page=max(1,page); page_size=20
+    clauses=[]; filters=[]
+    if course_id: clauses.append('s.course_id=%s'); filters.append(course_id)
+    if parallel_id: clauses.append('s.parallel_id=%s'); filters.append(parallel_id)
+    extra=(' AND '+' AND '.join(clauses)) if clauses else ''
+    base=f""" FROM students s JOIN courses c ON c.id=s.course_id
+      LEFT JOIN course_parallels p ON p.id=s.parallel_id
+      JOIN daily_attendance d ON d.student_id=s.id AND d.attendance_date BETWEEN %s AND %s
+      LEFT JOIN course_schedules h ON h.course_id=s.course_id AND h.weekday=EXTRACT(ISODOW FROM d.attendance_date) AND h.active
+      WHERE EXISTS (SELECT 1 FROM app_users u JOIN inspectors i ON i.user_id=u.id AND i.active
+        JOIN inspector_assignments a ON a.inspector_id=i.id AND a.active
+        WHERE u.username=%s AND (a.scope='GENERAL' OR a.course_id=s.course_id))
+      AND d.first_entry_at IS NOT NULL
+      AND (d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time > COALESCE(h.entry_end,'07:30'::time){extra}"""
+    params=[start,end,user['sub']]+filters
+    grouped="SELECT s.id,s.biometric_id,s.first_names,s.last_names,c.name AS course,p.code AS parallel,COUNT(*) AS late_count,MAX(d.attendance_date) AS last_late"+base+" GROUP BY s.id,s.biometric_id,s.first_names,s.last_names,c.name,p.code"
+    with connect() as c:
+        totals=c.execute('SELECT COUNT(*) AS students, COALESCE(SUM(late_count),0) AS lateness FROM ('+grouped+') report',params).fetchone()
+        pages=max(1,(totals['students']+page_size-1)//page_size); page=min(page,pages)
+        rows=c.execute(grouped+' ORDER BY late_count DESC,s.last_names,s.first_names,s.id LIMIT %s OFFSET %s',params+[page_size,(page-1)*page_size]).fetchall()
+    return {'items':[dict(row) for row in rows],'students':totals['students'],'lateness':totals['lateness'],'page':page,'pages':pages,'page_size':page_size}
+
 @app.get('/api/inspector/attendance/export')
 def export_inspector_attendance(course_id:int,date:str|None=None,parallel_id:int|None=None,user=Depends(current_user)):
     if user.get('role')!='INSPECTOR': raise HTTPException(403,'Se requiere rol inspector')
