@@ -52,6 +52,9 @@ class ScheduleIn(BaseModel):
     expected_entry:str=Field(default='07:00',pattern=TIME_RE)
     entry_start:str=Field(default='06:00',pattern=TIME_RE); entry_end:str=Field(default='07:30',pattern=TIME_RE)
     exit_start:str=Field(default='13:00',pattern=TIME_RE); exit_end:str=Field(default='15:00',pattern=TIME_RE)
+class GroupScheduleIn(BaseModel):
+    entry_start:str=Field(pattern=TIME_RE); entry_end:str=Field(pattern=TIME_RE)
+    exit_start:str=Field(pattern=TIME_RE); exit_end:str=Field(pattern=TIME_RE)
 class ApiKeyIn(BaseModel): name:str=Field(min_length=1,max_length=120)
 
 IMPORT_COURSES={
@@ -261,10 +264,25 @@ def list_schedules(user=Depends(current_admin)):
           COALESCE(MIN(s.entry_start),'06:00:00'::time) AS entry_start,
           COALESCE(MIN(s.entry_end),'07:30:00'::time) AS entry_end,
           COALESCE(MIN(s.exit_start),'13:00:00'::time) AS exit_start,
-          COALESCE(MIN(s.exit_end),'15:00:00'::time) AS exit_end
+          COALESCE(MIN(s.exit_end),'15:00:00'::time) AS exit_end,
+          (COUNT(s.weekday) <> 7 OR COUNT(DISTINCT (s.entry_start,s.entry_end,s.exit_start,s.exit_end)) > 1) AS varying_days
           FROM courses c LEFT JOIN course_schedules s ON s.course_id=c.id AND s.active
           WHERE c.active GROUP BY c.id ORDER BY c.id""").fetchall()
     return [dict(r,**{k:str(r[k])[:5] for k in ('expected_entry','entry_start','entry_end','exit_start','exit_end')}) for r in rows]
+@app.put('/api/schedules/group/{group}')
+def update_schedule_group(group:str,data:GroupScheduleIn,user=Depends(current_admin)):
+    groups={'basica-1-7':list(range(1,8)),'basica-8-10':list(range(8,11)),'bachillerato':list(range(11,14))}
+    ids=groups.get(group)
+    if ids is None: raise HTTPException(404,'Grupo no encontrado')
+    if not (data.entry_start < data.entry_end and data.exit_start < data.exit_end): raise HTTPException(400,'La hora inicial debe ser anterior a la hora final')
+    with connect() as c:
+        courses=c.execute('SELECT id FROM courses WHERE id = ANY(%s) AND active', (ids,)).fetchall()
+        if len(courses)!=len(ids): raise HTTPException(409,'No se encontraron todos los cursos del grupo')
+        c.execute("""INSERT INTO course_schedules(course_id,weekday,expected_entry,late_after,entry_start,entry_end,exit_start,exit_end)
+          SELECT course_id,weekday,'07:00'::time,'07:30'::time,%s,%s,%s,%s FROM unnest(%s::int[]) AS course_id CROSS JOIN generate_series(1,7) AS weekday
+          ON CONFLICT(course_id,weekday) DO UPDATE SET entry_start=EXCLUDED.entry_start,entry_end=EXCLUDED.entry_end,exit_start=EXCLUDED.exit_start,exit_end=EXCLUDED.exit_end,active=true""",(data.entry_start,data.entry_end,data.exit_start,data.exit_end,ids))
+        c.commit()
+    return {'updated_courses':len(ids)}
 @app.put('/api/schedules/{course_id}')
 def update_schedule(course_id:int,data:ScheduleIn,user=Depends(current_admin)):
     if data.course_id!=course_id: raise HTTPException(400,'Curso inválido')
@@ -347,8 +365,8 @@ def inspector_attendance_today(date:str|None=None,course_id:int|None=None,parall
     status_clause={
         'ALL':'',
         'PENDING':' AND d.first_entry_at IS NULL',
-        'PRESENT':" AND d.first_entry_at IS NOT NULL AND (d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time <= COALESCE(h.entry_end,'07:30')",
-        'LATE':" AND d.first_entry_at IS NOT NULL AND (d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time > COALESCE(h.entry_end,'07:30')",
+        'PRESENT':" AND d.first_entry_at IS NOT NULL AND date_trunc('minute', d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time <= COALESCE(h.entry_end,'07:30')",
+        'LATE':" AND d.first_entry_at IS NOT NULL AND date_trunc('minute', d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time > COALESCE(h.entry_end,'07:30')",
     }[status]
     with connect() as c:
         attendance_params=[target,target.isoweekday(),user['sub']]+filters
@@ -361,7 +379,7 @@ def inspector_attendance_today(date:str|None=None,course_id:int|None=None,parall
         metric=c.execute(f"""SELECT
           COUNT(DISTINCT s.id) AS total,
           COUNT(DISTINCT s.id) FILTER (WHERE d.first_entry_at IS NULL) AS pending,
-          COUNT(DISTINCT s.id) FILTER (WHERE d.first_entry_at IS NOT NULL AND (d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time > COALESCE(h.entry_end,'07:30')) AS late
+          COUNT(DISTINCT s.id) FILTER (WHERE d.first_entry_at IS NOT NULL AND date_trunc('minute', d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time > COALESCE(h.entry_end,'07:30')) AS late
           FROM app_users u JOIN inspectors i ON i.user_id=u.id JOIN inspector_assignments a ON a.inspector_id=i.id AND a.active
           JOIN students s ON s.active AND (a.scope='GENERAL' OR a.course_id=s.course_id)
           LEFT JOIN daily_attendance d ON d.student_id=s.id AND d.attendance_date=%s
@@ -398,7 +416,7 @@ def inspector_late_report(from_date:str, to_date:str, course_id:int|None=None, p
         JOIN inspector_assignments a ON a.inspector_id=i.id AND a.active
         WHERE u.username=%s AND (a.scope='GENERAL' OR a.course_id=s.course_id))
       AND d.first_entry_at IS NOT NULL
-      AND (d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time > COALESCE(h.entry_end,'07:30'::time){extra}"""
+      AND date_trunc('minute', d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time > COALESCE(h.entry_end,'07:30'::time){extra}"""
     params=[start,end,user['sub']]+filters
     grouped="SELECT s.id,s.biometric_id,s.first_names,s.last_names,c.name AS course,p.code AS parallel,COUNT(*) AS late_count,MAX(d.attendance_date) AS last_late"+base+" GROUP BY s.id,s.biometric_id,s.first_names,s.last_names,c.name,p.code"
     with connect() as c:

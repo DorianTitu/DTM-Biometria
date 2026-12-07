@@ -85,3 +85,51 @@
 @media(min-width:769px) and (max-width:900px){
   .app-shell .content{margin-left:220px}
 }
+
+/* Administración: una escala tipográfica y acciones por prioridad. */
+.admin-shell{font-family:'Archivo','Helvetica Neue',Arial,sans-serif;font-size:14px;line-height:1.45}
+.admin-shell :is(h1,h2,h3,button,input,select,textarea,summary,code){font-family:inherit}
+.admin-shell .sidebar .brand strong{font-size:17px;font-weight:600}
+.admin-shell .sidebar .nav b{font-size:14px;font-weight:600}
+.admin-shell .sidebar .nav small,.admin-shell .sidebar .brand span,.admin-shell .sidebar .user-card small{font-size:12px}
+.admin-shell .sidebar-label{text-transform:none;letter-spacing:0;font-size:12px;font-weight:600}
+.admin-shell .sidebar .nav{padding:10px 12px}
+.admin-shell .content{padding-top:32px}
+.admin-shell .page-header h1{font-size:28px;line-height:1.2}
+.admin-shell .page-header p,.admin-shell td,.admin-shell .btn{font-size:14px}
+.admin-shell .table-toolbar h2{font-size:18px}
+.admin-shell th{font-size:12px;letter-spacing:0}
+.admin-shell .summary-strip b{font-size:22px}.admin-shell .summary-strip small,.admin-shell .table-toolbar span{font-size:13px}
+.admin-shell .header-actions{align-items:center}
+.student-actions{position:relative}
+.student-actions summary{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;list-style:none}
+.student-actions summary::-webkit-details-marker{display:none}
+.student-actions-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:20;min-width:230px;padding:5px;background:#fff;border:1px solid #ccd8d5;border-radius:6px;box-shadow:0 8px 24px #173a3e1a}
+.student-actions-menu label,.student-actions-menu button{display:block;width:100%;padding:10px 12px;text-align:left;border:0;background:transparent;color:#25413c;font:inherit;cursor:pointer;border-radius:4px}
+.student-actions-menu label:hover,.student-actions-menu button:hover{background:#edf5f1}
+.student-actions-menu .danger-action{color:#a13c31;border-top:1px solid #e3eae7;border-radius:0}
+.admin-shell .table-toolbar .filters{align-items:center;flex-wrap:wrap}
+.admin-shell .table-toolbar .search-box input{min-width:240px}
+@media(max-width:768px){.admin-shell .header-actions{display:flex!important;justify-content:flex-start}.admin-shell .header-actions .btn{width:auto;font-size:14px;padding:10px 14px}.student-actions-menu{left:0;right:auto}.admin-shell .table-toolbar .search-box input{min-width:0}}
+
+/* El fondo de la opción seleccionada indica la ubicación actual. */
+.app-shell .sidebar .nav.active,.inspector-shell .sidebar .nav.active{box-shadow:none}
+.app-shell .sidebar .nav:focus:not(:focus-visible){outline:none}
+
+/* Horarios compartidos por grupos de cursos. */
+.schedule-settings{max-width:1100px}
+.schedule-intro{display:flex;justify-content:space-between;align-items:start;gap:24px;margin-bottom:18px}
+.schedule-intro h2,.schedule-group h3{margin:0;color:#172b30;font:600 18px/1.3 Archivo,'Helvetica Neue',sans-serif}
+.schedule-intro p,.schedule-group-heading p,.schedule-apply{margin:6px 0 0;font-size:13px;line-height:1.5;color:#506763}
+.schedule-help{max-width:420px;border-left:2px solid #a2c5ba;padding-left:14px}
+.schedule-group{margin:0 0 16px;padding:20px 22px;background:#fff;border:1px solid #ccd8d5;border-radius:6px}
+.schedule-group-heading{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:18px}
+.schedule-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+.schedule-fields fieldset{min-width:0;margin:0;padding:0;border:0}
+.schedule-fields legend{padding:0 0 9px;color:#173e39;font-size:14px;font-weight:600}
+.schedule-fields fieldset>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.schedule-fields label{display:flex;flex-direction:column;gap:6px;color:#4d6460;font-size:13px;font-weight:500}
+.schedule-fields input{width:100%;min-width:0;min-height:42px;padding:8px 10px;border:1px solid #b9c9c5;background:#fff;color:#172b30;font:inherit}
+.schedule-warning{padding:10px 12px;background:#fff6e8;border-left:3px solid #b67c26;color:#67481a;font-size:13px;line-height:1.5}
+.schedule-apply{margin-top:16px}
+@media(max-width:768px){.schedule-intro{display:block}.schedule-help{margin-top:14px}.schedule-group{padding:16px}.schedule-group-heading{align-items:flex-start;flex-direction:column}.schedule-group-heading .btn{width:100%}.schedule-fields{grid-template-columns:1fr;gap:16px}}
