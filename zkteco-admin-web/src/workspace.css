@@ -133,3 +133,15 @@
 .schedule-warning{padding:10px 12px;background:#fff6e8;border-left:3px solid #b67c26;color:#67481a;font-size:13px;line-height:1.5}
 .schedule-apply{margin-top:16px}
 @media(max-width:768px){.schedule-intro{display:block}.schedule-help{margin-top:14px}.schedule-group{padding:16px}.schedule-group-heading{align-items:flex-start;flex-direction:column}.schedule-group-heading .btn{width:100%}.schedule-fields{grid-template-columns:1fr;gap:16px}}
+
+.late-student-link{padding:4px 0;border:0;background:none;color:#155d69;font:inherit;font-weight:600;text-align:left;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.late-student-link:hover{color:#0b414a}
+.late-detail-overlay{z-index:100;align-items:center;justify-content:center}
+.late-detail{width:min(620px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto}
+.late-detail-head{display:flex;justify-content:space-between;align-items:start;gap:16px}
+.late-detail-head h2{margin:0;font:600 21px/1.3 Archivo,sans-serif;color:#172b30}
+.late-detail-head p,.late-detail-note{color:#506763;font-size:13px;line-height:1.5}
+.late-detail-note{margin:14px 0}
+.late-detail-table{max-height:50dvh;overflow:auto;border:1px solid #dce5e1;border-radius:5px}
+.late-detail-table table{min-width:0;width:100%}.late-detail-table th,.late-detail-table td{padding:12px;text-align:left;font-size:13px}
+.late-detail :is(button):focus-visible{outline:3px solid #288670;outline-offset:2px}

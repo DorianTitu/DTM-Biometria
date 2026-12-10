@@ -425,10 +425,32 @@ def inspector_late_report(from_date:str, to_date:str, course_id:int|None=None, p
         rows=c.execute(grouped+' ORDER BY late_count DESC,s.last_names,s.first_names,s.id LIMIT %s OFFSET %s',params+[page_size,(page-1)*page_size]).fetchall()
     return {'items':[dict(row) for row in rows],'students':totals['students'],'lateness':totals['lateness'],'page':page,'pages':pages,'page_size':page_size}
 
-@app.get('/api/inspector/attendance/export')
-def export_inspector_attendance(course_id:int,date:str|None=None,parallel_id:int|None=None,user=Depends(current_user)):
+@app.get('/api/inspector/attendance/late-report/{student_id}')
+def inspector_late_details(student_id:int,from_date:str,to_date:str,course_id:int|None=None,parallel_id:int|None=None,user=Depends(current_user)):
     if user.get('role')!='INSPECTOR': raise HTTPException(403,'Se requiere rol inspector')
-    from collections import defaultdict
+    from datetime import date
+    try: start=date.fromisoformat(from_date); end=date.fromisoformat(to_date)
+    except ValueError as e: raise HTTPException(400,'Fecha inválida') from e
+    if start>end: raise HTTPException(400,'La fecha inicial debe ser anterior o igual a la final')
+    with connect() as c:
+        student=c.execute("""SELECT s.id,s.first_names,s.last_names,c.name AS course,p.code AS parallel FROM students s
+          JOIN courses c ON c.id=s.course_id LEFT JOIN course_parallels p ON p.id=s.parallel_id
+          WHERE s.id=%s AND (%s::int IS NULL OR s.course_id=%s) AND (%s::bigint IS NULL OR s.parallel_id=%s)
+          AND EXISTS (SELECT 1 FROM app_users u JOIN inspectors i ON i.user_id=u.id AND i.active
+          JOIN inspector_assignments a ON a.inspector_id=i.id AND a.active
+          WHERE u.username=%s AND (a.scope='GENERAL' OR a.course_id=s.course_id))""",(student_id,course_id,course_id,parallel_id,parallel_id,user['sub'])).fetchone()
+        if not student: raise HTTPException(404,'Estudiante no encontrado o sin acceso')
+        rows=c.execute("""SELECT d.attendance_date,d.first_entry_at,COALESCE(h.entry_end,'07:30'::time) AS entry_end
+          FROM daily_attendance d JOIN students s ON s.id=d.student_id
+          LEFT JOIN course_schedules h ON h.course_id=s.course_id AND h.weekday=EXTRACT(ISODOW FROM d.attendance_date) AND h.active
+          WHERE d.student_id=%s AND d.attendance_date BETWEEN %s AND %s AND d.first_entry_at IS NOT NULL
+          AND date_trunc('minute',d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time > COALESCE(h.entry_end,'07:30'::time)
+          ORDER BY d.attendance_date DESC,d.first_entry_at DESC""",(student_id,start,end)).fetchall()
+    return {'student':dict(student),'items':[dict(r) for r in rows]}
+
+@app.get('/api/inspector/attendance/export')
+def export_inspector_attendance(date:str|None=None,from_date:str|None=None,to_date:str|None=None,course_id:int|None=None,parallel_id:int|None=None,user=Depends(current_user)):
+    if user.get('role')!='INSPECTOR': raise HTTPException(403,'Se requiere rol inspector')
     from zoneinfo import ZoneInfo
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -436,52 +458,50 @@ def export_inspector_attendance(course_id:int,date:str|None=None,parallel_id:int
     quito=ZoneInfo('America/Guayaquil')
     try: target=datetime.fromisoformat(date).date() if date else datetime.now(quito).date()
     except ValueError as e: raise HTTPException(400,'Fecha inválida') from e
+    from datetime import date as date_type
+    if bool(from_date)!=bool(to_date) or (date and from_date): raise HTTPException(400,'Indique una fecha o un rango completo')
+    try: start=date_type.fromisoformat(from_date) if from_date else target; end=date_type.fromisoformat(to_date) if to_date else target
+    except ValueError as e: raise HTTPException(400,'Fecha inválida') from e
+    if start>end: raise HTTPException(400,'La fecha inicial debe ser anterior o igual a la final')
+    if parallel_id and not course_id: raise HTTPException(400,'Seleccione un curso para filtrar por paralelo')
     with connect() as c:
-        allowed=c.execute("""SELECT 1 FROM app_users u JOIN inspectors i ON i.user_id=u.id AND i.active
-          JOIN inspector_assignments a ON a.inspector_id=i.id AND a.active
-          WHERE u.username=%s AND (a.scope='GENERAL' OR a.course_id=%s) LIMIT 1""",(user['sub'],course_id)).fetchone()
-        if not allowed: raise HTTPException(403,'No tiene acceso a este curso')
-        course=c.execute('SELECT id,name FROM courses WHERE id=%s AND active',(course_id,)).fetchone()
-        if not course: raise HTTPException(404,'Curso no encontrado')
-        selected_parallel=None
-        if parallel_id:
-            selected_parallel=c.execute('SELECT id,code FROM course_parallels WHERE id=%s AND course_id=%s AND active',(parallel_id,course_id)).fetchone()
-            if not selected_parallel: raise HTTPException(404,'Paralelo no encontrado para este curso')
-        schedule=c.execute('SELECT entry_end FROM course_schedules WHERE course_id=%s AND weekday=%s AND active',(course_id,target.isoweekday())).fetchone()
-        entry_end=str(schedule['entry_end'])[:5] if schedule else '07:30'
-        parallel_clause=' AND s.parallel_id=%s' if parallel_id else ''
-        rows=c.execute(f"""SELECT s.biometric_id,s.first_names,s.last_names,COALESCE(p.code,'Sin paralelo') AS parallel,
-          d.first_entry_at,d.last_exit_at FROM students s LEFT JOIN course_parallels p ON p.id=s.parallel_id
-          LEFT JOIN daily_attendance d ON d.student_id=s.id AND d.attendance_date=%s
-          WHERE s.active AND s.course_id=%s{parallel_clause} ORDER BY p.code NULLS LAST,s.last_names,s.first_names""",[target,course_id]+([parallel_id] if parallel_id else [])).fetchall()
-    grouped=defaultdict(list)
-    for row in rows: grouped[row['parallel']].append(row)
+        courses=c.execute("""SELECT c.id,c.name,COALESCE(h.entry_end,'07:30'::time) AS entry_end FROM courses c
+          LEFT JOIN course_schedules h ON h.course_id=c.id AND h.weekday=%s AND h.active
+          WHERE (%s OR c.active) AND EXISTS (SELECT 1 FROM app_users u JOIN inspectors i ON i.user_id=u.id AND i.active
+            JOIN inspector_assignments a ON a.inspector_id=i.id AND a.active WHERE u.username=%s AND (a.scope='GENERAL' OR a.course_id=c.id)) ORDER BY c.id""",(target.isoweekday(),bool(from_date),user['sub'])).fetchall()
+        if not courses: raise HTTPException(403,'No tiene cursos asignados')
+        if course_id:
+            courses=[course for course in courses if course['id']==course_id]
+            if not courses: raise HTTPException(403,'No tiene acceso a este curso')
+        if parallel_id and not c.execute('SELECT 1 FROM course_parallels WHERE id=%s AND course_id=%s',(parallel_id,course_id)).fetchone(): raise HTTPException(404,'Paralelo no encontrado para este curso')
+        rows=c.execute("""SELECT s.course_id,s.biometric_id,s.first_names,s.last_names,p.code AS parallel,d.first_entry_at,d.attendance_date
+          FROM students s LEFT JOIN course_parallels p ON p.id=s.parallel_id
+          JOIN daily_attendance d ON d.student_id=s.id AND d.attendance_date BETWEEN %s AND %s
+          LEFT JOIN course_schedules h ON h.course_id=s.course_id AND h.weekday=EXTRACT(ISODOW FROM d.attendance_date) AND h.active
+          WHERE (%s OR s.active) AND d.first_entry_at IS NOT NULL AND s.course_id=ANY(%s) AND (%s::bigint IS NULL OR s.parallel_id=%s)
+          AND date_trunc('minute',d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time > COALESCE(h.entry_end,'07:30'::time)
+          ORDER BY s.course_id,p.code NULLS LAST,s.last_names,s.first_names,s.id,d.attendance_date""",(start,end,bool(from_date),[course['id'] for course in courses],parallel_id,parallel_id)).fetchall()
+    by_course=defaultdict(list)
+    for row in rows: by_course[row['course_id']].append(row)
+    def safe_cell(value):
+        value=str(value or '')
+        return "'"+value if value.lstrip().startswith(('=','+','-','@')) else value
     book=Workbook(); book.remove(book.active)
-    if not grouped: grouped['Sin estudiantes']=[]
-    for parallel,students in grouped.items():
-        title=f'Paralelo {parallel}'[:31]; sheet=book.create_sheet(title)
-        sheet.merge_cells('A1:E1'); sheet['A1']=f"{course['name']} · Paralelo {parallel}"
-        sheet['A1'].font=Font(name='Arial',size=14,bold=True,color='FFFFFF'); sheet['A1'].fill=PatternFill('solid',fgColor='123746'); sheet['A1'].alignment=Alignment(horizontal='center')
-        sheet.merge_cells('A2:E2'); sheet['A2']=f'Asistencia del {target.strftime("%d/%m/%Y")} · Entrada puntual hasta las {entry_end}'
-        sheet['A2'].font=Font(name='Arial',size=10,italic=True,color='52616B'); sheet['A2'].alignment=Alignment(horizontal='center')
-        headers=['ID biométrico','Estudiante','Ingreso','Salida','Estado']
-        for col,value in enumerate(headers,1):
-            cell=sheet.cell(4,col,value); cell.font=Font(name='Arial',bold=True,color='FFFFFF'); cell.fill=PatternFill('solid',fgColor='1F5A86'); cell.alignment=Alignment(horizontal='center')
+    for course in courses:
+        name=''.join(' ' if ch in '[]:*?/\\' else ch for ch in course['name']).strip()[:25] or 'Curso'
+        sheet=book.create_sheet(f"{course['id']} {name}"[:31]); students=by_course[course['id']]
+        sheet.merge_cells('A1:E1'); sheet['A1']=safe_cell(course['name']); sheet['A1'].font=Font(name='Arial',size=14,bold=True,color='FFFFFF'); sheet['A1'].fill=PatternFill('solid',fgColor='123746'); sheet['A1'].alignment=Alignment(horizontal='center')
+        sheet.merge_cells('A2:E2'); sheet['A2']=f"Atrasos del {start.strftime('%d/%m/%Y')} al {end.strftime('%d/%m/%Y')} · Hora de Quito"; sheet['A2'].font=Font(name='Arial',size=10,italic=True,color='52616B')
+        for col,value in enumerate(['Paralelo','ID biométrico','Estudiante','Fecha','Ingreso'],1):
+            cell=sheet.cell(4,col,value); cell.font=Font(name='Arial',bold=True,color='FFFFFF'); cell.fill=PatternFill('solid',fgColor='1F5A86')
         for index,student in enumerate(students,5):
-            entry=student['first_entry_at']; exit_at=student['last_exit_at']
-            entry_time=entry.astimezone(quito).strftime('%H:%M') if entry else '—'; exit_time=exit_at.astimezone(quito).strftime('%H:%M') if exit_at else '—'
-            state='Sin registro' if not entry else ('Atrasado' if entry_time>entry_end else 'A tiempo')
-            values=[student['biometric_id'],f"{student['last_names']} {student['first_names']}",entry_time,exit_time,state]
-            for col,value in enumerate(values,1):
-                cell=sheet.cell(index,col,value); cell.font=Font(name='Arial',size=10); cell.alignment=Alignment(vertical='center')
-            color={'A tiempo':'E7F7F2','Atrasado':'FFF1DF','Sin registro':'FFF4CC'}[state]
-            sheet.cell(index,5).fill=PatternFill('solid',fgColor=color); sheet.cell(index,5).font=Font(name='Arial',size=10,bold=True)
-        for col,width in enumerate((18,42,14,14,18),1): sheet.column_dimensions[get_column_letter(col)].width=width
+            values=[safe_cell(student['parallel'] or 'Sin paralelo'),safe_cell(student['biometric_id']),safe_cell(f"{student['last_names']} {student['first_names']}"),student['attendance_date'].strftime('%d/%m/%Y'),student['first_entry_at'].astimezone(quito).strftime('%H:%M')]
+            for col,value in enumerate(values,1): sheet.cell(index,col,value).alignment=Alignment(vertical='center')
+        if not students: sheet.cell(5,1,'Sin atrasos registrados')
+        for col,width in enumerate((16,18,48,16,16),1): sheet.column_dimensions[get_column_letter(col)].width=width
         sheet.freeze_panes='A5'; sheet.auto_filter.ref=f'A4:E{max(4,len(students)+4)}'
     content=BytesIO(); book.save(content); content.seek(0)
-    safe_course=''.join(ch if ch.isalnum() else '-' for ch in course['name']).strip('-').lower()
-    safe_parallel=f"-paralelo-{selected_parallel['code'].lower()}" if selected_parallel else ''
-    return StreamingResponse(content,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':f'attachment; filename="asistencia-{safe_course}{safe_parallel}-{target.isoformat()}.xlsx"'})
+    return StreamingResponse(content,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':f'attachment; filename="atrasos-{start.isoformat()}-{end.isoformat()}.xlsx"'})
 @app.get('/api/attendance/summary')
 def attendance_summary(course_id:int|None=None,from_date:str|None=None,to_date:str|None=None,user=Depends(current_admin)):
     clauses=['s.active']; where_params=[]; join_params=[]
