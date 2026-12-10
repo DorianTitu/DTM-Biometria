@@ -9,6 +9,12 @@ import './workspace.css';
 import './interface.css';
 import dmtLogo from './assets/dmt-logo.png?inline';
 
+const favicon = document.createElement('link');
+favicon.rel = 'icon';
+favicon.type = 'image/png';
+favicon.href = dmtLogo;
+document.head.appendChild(favicon);
+
 // En producción Nginx publica el frontend y reenvía /api al contenedor admin-api.
 // Un origen relativo evita que el navegador del usuario intente llamar a su propio localhost.
 const API=import.meta.env.VITE_API_URL||'';
