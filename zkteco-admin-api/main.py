@@ -474,13 +474,13 @@ def export_inspector_attendance(date:str|None=None,from_date:str|None=None,to_da
             courses=[course for course in courses if course['id']==course_id]
             if not courses: raise HTTPException(403,'No tiene acceso a este curso')
         if parallel_id and not c.execute('SELECT 1 FROM course_parallels WHERE id=%s AND course_id=%s',(parallel_id,course_id)).fetchone(): raise HTTPException(404,'Paralelo no encontrado para este curso')
-        rows=c.execute("""SELECT s.course_id,s.biometric_id,s.first_names,s.last_names,p.code AS parallel,d.first_entry_at,d.attendance_date
+        rows=c.execute("""SELECT s.course_id,s.biometric_id,s.first_names,s.last_names,p.code AS parallel,d.first_entry_at,d.last_exit_at,d.attendance_date,COALESCE(h.entry_end,'07:30'::time) AS entry_end
           FROM students s LEFT JOIN course_parallels p ON p.id=s.parallel_id
           JOIN daily_attendance d ON d.student_id=s.id AND d.attendance_date BETWEEN %s AND %s
           LEFT JOIN course_schedules h ON h.course_id=s.course_id AND h.weekday=EXTRACT(ISODOW FROM d.attendance_date) AND h.active
           WHERE (%s OR s.active) AND d.first_entry_at IS NOT NULL AND s.course_id=ANY(%s) AND (%s::bigint IS NULL OR s.parallel_id=%s)
-          AND date_trunc('minute',d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time > COALESCE(h.entry_end,'07:30'::time)
-          ORDER BY s.course_id,p.code NULLS LAST,s.last_names,s.first_names,s.id,d.attendance_date""",(start,end,bool(from_date),[course['id'] for course in courses],parallel_id,parallel_id)).fetchall()
+          AND (%s OR date_trunc('minute',d.first_entry_at AT TIME ZONE 'America/Guayaquil')::time > COALESCE(h.entry_end,'07:30'::time))
+          ORDER BY s.course_id,p.code NULLS LAST,s.last_names,s.first_names,s.id,d.attendance_date""",(start,end,bool(from_date),[course['id'] for course in courses],parallel_id,parallel_id,not bool(from_date))).fetchall()
     by_course=defaultdict(list)
     for row in rows: by_course[row['course_id']].append(row)
     def safe_cell(value):
@@ -490,18 +490,24 @@ def export_inspector_attendance(date:str|None=None,from_date:str|None=None,to_da
     for course in courses:
         name=''.join(' ' if ch in '[]:*?/\\' else ch for ch in course['name']).strip()[:25] or 'Curso'
         sheet=book.create_sheet(f"{course['id']} {name}"[:31]); students=by_course[course['id']]
-        sheet.merge_cells('A1:E1'); sheet['A1']=safe_cell(course['name']); sheet['A1'].font=Font(name='Arial',size=14,bold=True,color='FFFFFF'); sheet['A1'].fill=PatternFill('solid',fgColor='123746'); sheet['A1'].alignment=Alignment(horizontal='center')
-        sheet.merge_cells('A2:E2'); sheet['A2']=f"Atrasos del {start.strftime('%d/%m/%Y')} al {end.strftime('%d/%m/%Y')} · Hora de Quito"; sheet['A2'].font=Font(name='Arial',size=10,italic=True,color='52616B')
-        for col,value in enumerate(['Paralelo','ID biométrico','Estudiante','Fecha','Ingreso'],1):
+        last_column='E' if from_date else 'G'
+        sheet.merge_cells(f'A1:{last_column}1'); sheet['A1']=safe_cell(course['name']); sheet['A1'].font=Font(name='Arial',size=14,bold=True,color='FFFFFF'); sheet['A1'].fill=PatternFill('solid',fgColor='123746'); sheet['A1'].alignment=Alignment(horizontal='center')
+        sheet.merge_cells(f'A2:{last_column}2'); sheet['A2']=f"{'Atrasos' if from_date else 'Asistencia'} del {start.strftime('%d/%m/%Y')}"+(f" al {end.strftime('%d/%m/%Y')}" if from_date else '')+' · Hora de Quito'; sheet['A2'].font=Font(name='Arial',size=10,italic=True,color='52616B')
+        headers=['Paralelo','ID biométrico','Estudiante','Fecha','Ingreso']+([] if from_date else ['Salida','Estado'])
+        for col,value in enumerate(headers,1):
             cell=sheet.cell(4,col,value); cell.font=Font(name='Arial',bold=True,color='FFFFFF'); cell.fill=PatternFill('solid',fgColor='1F5A86')
         for index,student in enumerate(students,5):
             values=[safe_cell(student['parallel'] or 'Sin paralelo'),safe_cell(student['biometric_id']),safe_cell(f"{student['last_names']} {student['first_names']}"),student['attendance_date'].strftime('%d/%m/%Y'),student['first_entry_at'].astimezone(quito).strftime('%H:%M')]
+            if not from_date:
+                exit_time=student['last_exit_at'].astimezone(quito).strftime('%H:%M') if student['last_exit_at'] else '—'
+                entry_time=student['first_entry_at'].astimezone(quito).strftime('%H:%M')
+                values.extend([exit_time,'Atrasado' if entry_time>str(student['entry_end'])[:5] else 'A tiempo'])
             for col,value in enumerate(values,1): sheet.cell(index,col,value).alignment=Alignment(vertical='center')
-        if not students: sheet.cell(5,1,'Sin atrasos registrados')
-        for col,width in enumerate((16,18,48,16,16),1): sheet.column_dimensions[get_column_letter(col)].width=width
-        sheet.freeze_panes='A5'; sheet.auto_filter.ref=f'A4:E{max(4,len(students)+4)}'
+        if not students: sheet.cell(5,1,'Sin atrasos registrados' if from_date else 'Sin ingresos registrados')
+        for col,width in enumerate((16,18,48,16,16,16,16),1): sheet.column_dimensions[get_column_letter(col)].width=width
+        sheet.freeze_panes='A5'; sheet.auto_filter.ref=f'A4:{last_column}{max(4,len(students)+4)}'
     content=BytesIO(); book.save(content); content.seek(0)
-    return StreamingResponse(content,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':f'attachment; filename="atrasos-{start.isoformat()}-{end.isoformat()}.xlsx"'})
+    return StreamingResponse(content,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':f'attachment; filename="{'atrasos' if from_date else 'asistencia'}-{start.isoformat()}-{end.isoformat()}.xlsx"'})
 @app.get('/api/attendance/summary')
 def attendance_summary(course_id:int|None=None,from_date:str|None=None,to_date:str|None=None,user=Depends(current_admin)):
     clauses=['s.active']; where_params=[]; join_params=[]
