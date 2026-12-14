@@ -528,39 +528,42 @@ def create_attendance_event(payload:dict,user=Depends(attendance_writer)):
     except ValueError as e: raise HTTPException(400,'occurred_at debe ser una fecha ISO-8601 válida') from e
     with connect() as c:
         s=c.execute('SELECT id,course_id FROM students WHERE biometric_id=%s AND active',(biometric_id,)).fetchone()
+        day=local_dt.date()
+        # El horario del curso determina el tipo; el dato recibido queda en raw_payload.
+        classified='UNKNOWN'
+        if s:
+            schedule=c.execute('SELECT entry_start,entry_end,exit_start,exit_end FROM course_schedules WHERE course_id=%s AND weekday=%s AND active',(s['course_id'],local_dt.isoweekday())).fetchone()
+            if schedule:
+                entry_start=schedule['entry_start']
+                entry_end=(datetime.combine(day,schedule['entry_end'])+timedelta(hours=1)).time()
+                exit_start,exit_end=schedule['exit_start'],schedule['exit_end']
+            else:
+                entry_start,entry_end=datetime.strptime('06:00','%H:%M').time(),datetime.strptime('08:30','%H:%M').time()
+                exit_start,exit_end=datetime.strptime('13:00','%H:%M').time(),datetime.strptime('15:00','%H:%M').time()
+            local_time=local_dt.time()
+            is_entry=entry_start <= local_time <= entry_end
+            is_exit=exit_start <= local_time <= exit_end
+            if is_entry != is_exit:
+                classified='ENTRY' if is_entry else 'EXIT'
         raw=c.execute('''INSERT INTO attendance_events(student_id,biometric_id,event_type,occurred_at,device_id,source_event_id,raw_payload)
           VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (device_id,source_event_id) DO NOTHING RETURNING id''',
-          (s['id'] if s else None,biometric_id,event_type,occurred_at,payload.get('device_id'),payload.get('source_event_id'),json.dumps(payload))).fetchone()
+          (s['id'] if s else None,biometric_id,classified,occurred_at,payload.get('device_id'),payload.get('source_event_id'),json.dumps(payload))).fetchone()
         canonical=False; notification_queued=False
-        if s and event_type in ('ENTRY','EXIT'):
-            day=local_dt.date()
-            schedule=c.execute('SELECT entry_start,entry_end,exit_start,exit_end FROM course_schedules WHERE course_id=%s AND weekday=%s AND active',(s['course_id'],local_dt.isoweekday())).fetchone()
-            window_ok=False
-            if schedule:
-                if event_type=='ENTRY':
-                    start=schedule['entry_start']
-                    # Una hora posterior al límite puntual sigue siendo un ingreso válido.
-                    # La condición de atraso se calcula después, al consultar la asistencia.
-                    end=(datetime.combine(day,schedule['entry_end'])+timedelta(hours=1)).time()
-                else:
-                    start,end=schedule['exit_start'],schedule['exit_end']
-            else:
-                start,end=(datetime.strptime('06:00','%H:%M').time(),datetime.strptime('08:30','%H:%M').time()) if event_type=='ENTRY' else (datetime.strptime('13:00','%H:%M').time(),datetime.strptime('15:00','%H:%M').time())
-            window_ok=start <= local_dt.time() <= end
+        if s and raw and classified in ('ENTRY','EXIT'):
             daily=c.execute('SELECT first_entry_at,last_exit_at FROM daily_attendance WHERE attendance_date=%s AND student_id=%s FOR UPDATE',(day,s['id'])).fetchone()
-            canonical=window_ok and (daily is None or (daily['first_entry_at'] is None if event_type=='ENTRY' else daily['last_exit_at'] is None))
-            if window_ok and event_type=='ENTRY':
+            canonical=daily is None or (daily['first_entry_at'] is None if classified=='ENTRY' else daily['last_exit_at'] is None)
+            if classified=='ENTRY':
                 c.execute("""INSERT INTO daily_attendance(attendance_date,student_id,first_entry_at)
                   VALUES(%s,%s,%s) ON CONFLICT (attendance_date,student_id) DO UPDATE SET
                     first_entry_at=COALESCE(daily_attendance.first_entry_at,EXCLUDED.first_entry_at),
                     calculated_at=now()""",(day,s['id'],occurred_at))
-            elif window_ok:
+            else:
                 c.execute("""INSERT INTO daily_attendance(attendance_date,student_id,last_exit_at)
                   VALUES(%s,%s,%s) ON CONFLICT (attendance_date,student_id) DO UPDATE SET
                     last_exit_at=COALESCE(daily_attendance.last_exit_at,EXCLUDED.last_exit_at), calculated_at=now()""",(day,s['id'],occurred_at))
-            if canonical and window_ok:
+            if canonical:
                 queued=c.execute("""INSERT INTO attendance_notifications(attendance_date,student_id,event_type)
-                  VALUES(%s,%s,%s) ON CONFLICT (attendance_date,student_id,event_type) DO NOTHING RETURNING id""",(day,s['id'],event_type)).fetchone()
+                  VALUES(%s,%s,%s) ON CONFLICT (attendance_date,student_id,event_type) DO NOTHING RETURNING id""",(day,s['id'],classified)).fetchone()
                 notification_queued=queued is not None
         c.commit()
     return {'id':raw['id'] if raw else None,'accepted':True,'raw_recorded':raw is not None,'canonical_marking':canonical,'notification_queued':notification_queued}
