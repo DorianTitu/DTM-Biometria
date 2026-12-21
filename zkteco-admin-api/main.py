@@ -293,6 +293,25 @@ def update_schedule(course_id:int,data:ScheduleIn,user=Depends(current_admin)):
               VALUES(%s,%s,%s,'07:30',%s,%s,%s,%s) ON CONFLICT(course_id,weekday) DO UPDATE SET expected_entry=EXCLUDED.expected_entry,entry_start=EXCLUDED.entry_start,entry_end=EXCLUDED.entry_end,exit_start=EXCLUDED.exit_start,exit_end=EXCLUDED.exit_end,active=true""",(course_id,weekday,data.expected_entry,data.entry_start,data.entry_end,data.exit_start,data.exit_end))
         c.commit()
     return data.model_dump()
+# Agrupa lecturas consecutivas cercanas solo para el panel; no altera eventos originales.
+MONITOR_EVENTS_CTE = """WITH ordered AS (
+  SELECT e.*, CASE WHEN NULLIF(e.device_id,'') IS NULL THEN 'sin-equipo:' || e.id::text ELSE 'equipo:' || e.device_id END AS grouping_device,
+    lag(e.occurred_at) OVER (PARTITION BY e.biometric_id, e.student_id, e.event_type,
+      CASE WHEN NULLIF(e.device_id,'') IS NULL THEN 'sin-equipo:' || e.id::text ELSE 'equipo:' || e.device_id END
+      ORDER BY e.occurred_at, e.id) AS previous_at
+  FROM attendance_events e
+  WHERE (e.occurred_at AT TIME ZONE 'America/Guayaquil')::date = %s
+), clusters AS (
+  SELECT *, sum(CASE WHEN previous_at IS NULL OR occurred_at - previous_at > interval '10 seconds'
+    THEN 1 ELSE 0 END) OVER (PARTITION BY biometric_id, student_id, event_type, grouping_device
+    ORDER BY occurred_at, id) AS cluster_id FROM ordered
+), ranked AS (
+  SELECT *, row_number() OVER (PARTITION BY biometric_id, student_id, event_type, grouping_device, cluster_id
+    ORDER BY occurred_at, id) AS row_num,
+    count(*) OVER (PARTITION BY biometric_id, student_id, event_type, grouping_device, cluster_id) AS readings
+  FROM clusters
+), grouped_events AS (SELECT * FROM ranked WHERE row_num = 1) """
+
 @app.get('/api/admin/monitoring')
 def admin_monitoring(date:str, view:str='events', page:int=1, course_id:int|None=None, parallel_id:int|None=None, search:str='', status:str='', user=Depends(current_admin)):
     from datetime import date as date_type
@@ -301,16 +320,16 @@ def admin_monitoring(date:str, view:str='events', page:int=1, course_id:int|None
     if view not in ('events','notifications'): raise HTTPException(400,'Vista inválida')
     page=max(1,page); per_page=20; search=search.strip()[:100]
     with connect() as c:
-        summary=c.execute("""SELECT
-          (SELECT COUNT(*) FROM attendance_events WHERE (occurred_at AT TIME ZONE 'America/Guayaquil')::date=%s) AS events,
-          (SELECT COUNT(*) FROM attendance_events WHERE (occurred_at AT TIME ZONE 'America/Guayaquil')::date=%s AND student_id IS NULL) AS unmatched,
+        summary=c.execute(MONITOR_EVENTS_CTE+"""SELECT
+          (SELECT COUNT(*) FROM grouped_events) AS events,
+          (SELECT COUNT(*) FROM grouped_events WHERE student_id IS NULL) AS unmatched,
           (SELECT COUNT(*) FROM daily_attendance WHERE attendance_date=%s AND first_entry_at IS NOT NULL) AS entries,
           (SELECT COUNT(*) FROM attendance_notifications WHERE attendance_date=%s AND status='SENT' AND last_error IS NULL) AS sent,
           (SELECT COUNT(*) FROM attendance_notifications WHERE attendance_date=%s AND status IN ('PENDING','PROCESSING')) AS pending,
-          (SELECT COUNT(*) FROM attendance_notifications WHERE attendance_date=%s AND (status='FAILED' OR last_error IS NOT NULL)) AS errors""",[day]*6).fetchone()
+          (SELECT COUNT(*) FROM attendance_notifications WHERE attendance_date=%s AND (status='FAILED' OR last_error IS NOT NULL)) AS errors""",[day]*5).fetchone()
         if view=='events':
-            base="""FROM attendance_events e LEFT JOIN students s ON s.id=e.student_id LEFT JOIN courses c ON c.id=s.course_id LEFT JOIN course_parallels p ON p.id=s.parallel_id WHERE (e.occurred_at AT TIME ZONE 'America/Guayaquil')::date=%s"""
-            cols="e.id,e.biometric_id,e.event_type,e.occurred_at,e.received_at,e.device_id,s.first_names,s.last_names,c.name AS course,p.code AS parallel"
+            base="""FROM grouped_events e LEFT JOIN students s ON s.id=e.student_id LEFT JOIN courses c ON c.id=s.course_id LEFT JOIN course_parallels p ON p.id=s.parallel_id WHERE (e.occurred_at AT TIME ZONE 'America/Guayaquil')::date=%s"""
+            cols="e.id,e.biometric_id,e.event_type,e.occurred_at,e.received_at,e.device_id,e.readings,s.first_names,s.last_names,c.name AS course,p.code AS parallel"
             order='e.occurred_at DESC,e.id DESC'
         else:
             base="""FROM attendance_notifications n JOIN students s ON s.id=n.student_id LEFT JOIN courses c ON c.id=s.course_id LEFT JOIN course_parallels p ON p.id=s.parallel_id WHERE n.attendance_date=%s"""
@@ -330,8 +349,10 @@ def admin_monitoring(date:str, view:str='events', page:int=1, course_id:int|None
                 conditions={'sent':"n.status='SENT' AND n.last_error IS NULL",'pending':"n.status IN ('PENDING','PROCESSING')",'error':"(n.status='FAILED' OR n.last_error IS NOT NULL)"}
                 if status not in conditions: raise HTTPException(400,'Filtro inválido')
                 base+=' AND '+conditions[status]
-        total=c.execute('SELECT COUNT(*) AS total '+base,params).fetchone()['total']; pages=max(1,(total+per_page-1)//per_page); page=min(page,pages)
-        rows=c.execute('SELECT '+cols+' '+base+' ORDER BY '+order+' LIMIT %s OFFSET %s',params+[per_page,(page-1)*per_page]).fetchall()
+        prefix=MONITOR_EVENTS_CTE if view=='events' else ''
+        query_params=([day] if view=='events' else [])+params
+        total=c.execute(prefix+'SELECT COUNT(*) AS total '+base,query_params).fetchone()['total']; pages=max(1,(total+per_page-1)//per_page); page=min(page,pages)
+        rows=c.execute(prefix+'SELECT '+cols+' '+base+' ORDER BY '+order+' LIMIT %s OFFSET %s',query_params+[per_page,(page-1)*per_page]).fetchall()
     return {'summary':dict(summary),'items':[dict(r) for r in rows],'total':total,'page':page,'pages':pages,'view':view}
 
 @app.get('/api/inspector/courses')
