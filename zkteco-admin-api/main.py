@@ -324,9 +324,10 @@ def admin_monitoring(date:str, view:str='events', page:int=1, course_id:int|None
           (SELECT COUNT(*) FROM grouped_events) AS events,
           (SELECT COUNT(*) FROM grouped_events WHERE student_id IS NULL) AS unmatched,
           (SELECT COUNT(*) FROM daily_attendance WHERE attendance_date=%s AND first_entry_at IS NOT NULL) AS entries,
+          (SELECT COUNT(*) FROM daily_attendance WHERE attendance_date=%s AND last_exit_at IS NOT NULL) AS exits,
           (SELECT COUNT(*) FROM attendance_notifications WHERE attendance_date=%s AND status='SENT' AND last_error IS NULL) AS sent,
           (SELECT COUNT(*) FROM attendance_notifications WHERE attendance_date=%s AND status IN ('PENDING','PROCESSING')) AS pending,
-          (SELECT COUNT(*) FROM attendance_notifications WHERE attendance_date=%s AND (status='FAILED' OR last_error IS NOT NULL)) AS errors""",[day]*5).fetchone()
+          (SELECT COUNT(*) FROM attendance_notifications WHERE attendance_date=%s AND (status='FAILED' OR last_error IS NOT NULL)) AS errors""",[day]*6).fetchone()
         if view=='events':
             base="""FROM grouped_events e LEFT JOIN students s ON s.id=e.student_id LEFT JOIN courses c ON c.id=s.course_id LEFT JOIN course_parallels p ON p.id=s.parallel_id WHERE (e.occurred_at AT TIME ZONE 'America/Guayaquil')::date=%s"""
             cols="e.id,e.biometric_id,e.event_type,e.occurred_at,e.received_at,e.device_id,e.readings,s.first_names,s.last_names,c.name AS course,p.code AS parallel"
